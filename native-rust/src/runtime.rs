@@ -75,6 +75,7 @@ enum Update {
     Theme(Palette),
     Stop,
     Error(String),
+    WmStatus(String, bool),
     WifiRows(usize, u64, Result<Vec<crate::wifi::Network>, String>),
     WifiConnected(usize, u64, Result<(), String>),
     Brightness(String, Option<u8>, u64, Option<String>),
@@ -276,6 +277,11 @@ pub fn run_with_popup(
     } else {
         Some(crate::hooks::Hooks::install(hook_tx, remote.clone(), true)?)
     };
+    let chrome_tabs_worker = if shadow {
+        None
+    } else {
+        Some(crate::chrome_tabs::Worker::spawn())
+    };
     let weather_worker = {
         let tx = tx.clone();
         crate::weather::Worker::spawn(move |result| match result {
@@ -299,14 +305,21 @@ pub fn run_with_popup(
     let (work_tx, work_rx) = mpsc::sync_channel(64);
     let stop = Arc::new(AtomicBool::new(false));
     let pending = Arc::new(AtomicBool::new(false));
+    let shared_snapshot = Arc::new(std::sync::Mutex::new(ipc::WorkspaceSnapshot::default()));
     let worker = {
         let tx = tx.clone();
         let root = root.clone();
         let pending = pending.clone();
         let remote = remote.clone();
+        let shared_snapshot = shared_snapshot.clone();
         std::thread::spawn(move || {
             let mut client = ipc::Client::new();
             let mut remote_owned = false;
+            if !shadow {
+                if let Err(e) = client.restore_snapshot_if_pending(&root) {
+                    send(&tx, thread, Update::Error(format!("Snapshot restore: {e}")));
+                }
+            }
             while let Ok(work) = work_rx.recv() {
                 match work {
                     Work::Stop => {
@@ -391,7 +404,15 @@ pub fn run_with_popup(
                             send(&tx, thread, Update::Error(e.to_string()));
                         }
                         match client.model() {
-                            Ok(model) => send(&tx, thread, Update::Model(model)),
+                            Ok(model) => {
+                                let snap = client.snapshot();
+                                if !snap.windows.is_empty() {
+                                    if let Ok(mut guard) = shared_snapshot.lock() {
+                                        *guard = snap;
+                                    }
+                                }
+                                send(&tx, thread, Update::Model(model));
+                            }
                             Err(e) => send(&tx, thread, Update::Error(e.to_string())),
                         }
                     }
@@ -406,7 +427,15 @@ pub fn run_with_popup(
                             }
                         }
                         match client.model() {
-                            Ok(model) => send(&tx, thread, Update::Model(model)),
+                            Ok(model) => {
+                                let snap = client.snapshot();
+                                if !snap.windows.is_empty() {
+                                    if let Ok(mut guard) = shared_snapshot.lock() {
+                                        *guard = snap;
+                                    }
+                                }
+                                send(&tx, thread, Update::Model(model));
+                            }
                             Err(e) => send(&tx, thread, Update::Error(e.to_string())),
                         }
                     }
@@ -610,6 +639,13 @@ pub fn run_with_popup(
             }
             match event {
                 crate::hooks::Event::PointerDown(_) => {}
+                crate::hooks::Event::LeftDoubleClick(point) => {
+                    if !remote.load(Ordering::Relaxed)
+                        && let Some(worker) = &chrome_tabs_worker
+                    {
+                        worker.handle(point);
+                    }
+                }
                 crate::hooks::Event::Control(command) => {
                     send(&tx, thread, Update::Control(command.into()))
                 }
@@ -1080,6 +1116,16 @@ pub fn run_with_popup(
                 Update::Stop => break 'main,
                 Update::Error(e) => {
                     let _ = std::fs::write(root.join("rust-runtime-error.log"), e);
+                }
+                Update::WmStatus(status, is_error) => {
+                    if let Some(w) = popup.as_ref() {
+                        if let Scene::WmMenu(menu) = &mut w.state.borrow_mut().scene {
+                            menu.status = status;
+                            menu.is_error = is_error;
+                            menu.busy = false;
+                        }
+                        w.invalidate();
+                    }
                 }
                 Update::Sensors(s) => {
                     sensors = s;
@@ -2025,6 +2071,137 @@ pub fn run_with_popup(
                     }
                     Action::Command(command) => {
                         let _ = work_tx.try_send(Work::Command(command));
+                    }
+                    Action::WmMenu => {
+                        if let Some(bar) = bars.values().find(|b| b.window.hwnd as usize == hwnd) {
+                            let scale = bar.window.state.borrow().scale;
+                            let br = bar.window.rect();
+                            let width = (272. * scale).round_ties_even() as i32;
+                            let height = (224. * scale).round_ties_even() as i32;
+                            let bounds = Rect::new(
+                                br.x + (12. * scale).round_ties_even() as i32,
+                                br.y + br.h + (8. * scale).round_ties_even() as i32,
+                                width,
+                                height,
+                            );
+                            match Window::new(
+                                "GlazeBar Rust · WM 관리",
+                                bounds,
+                                make_state(
+                                    &root,
+                                    scale,
+                                    Scene::WmMenu(views::WmMenuState::default()),
+                                    false,
+                                    &ntx,
+                                ),
+                                bar.window.hwnd,
+                            ) {
+                                Ok(w) => {
+                                    w.show();
+                                    popup = Some(w);
+                                }
+                                Err(e) => {
+                                    result = Err(e);
+                                    break 'main;
+                                }
+                            }
+                        }
+                    }
+                    Action::WmRepair => {
+                        if let Some(w) = popup.as_ref().filter(|w| w.hwnd as usize == hwnd) {
+                            if let Scene::WmMenu(menu) = &mut w.state.borrow_mut().scene {
+                                menu.status = "트리 복구 실행 중...".into();
+                                menu.is_error = false;
+                                menu.busy = true;
+                            }
+                            w.invalidate();
+                        }
+                        let tx = tx.clone();
+                        let work_tx = work_tx.clone();
+                        let pending = pending.clone();
+                        std::thread::spawn(move || {
+                            let mut client = ipc::Client::new();
+                            match client.request("command wm-repair-tree") {
+                                Ok(_) => {
+                                    send(
+                                        &tx,
+                                        thread,
+                                        Update::WmStatus(
+                                            "트리 복구 완료 (워크스페이스 유지됨)".into(),
+                                            false,
+                                        ),
+                                    );
+                                    request_refresh(&work_tx, &pending);
+                                }
+                                Err(_) => send(
+                                    &tx,
+                                    thread,
+                                    Update::WmStatus(
+                                        "WM 응답 없음: 오류창을 닫거나 'WM 재시작' 클릭".into(),
+                                        true,
+                                    ),
+                                ),
+                            }
+                        });
+                    }
+                    Action::WmRestart => {
+                        if let Some(w) = popup.as_ref().filter(|w| w.hwnd as usize == hwnd) {
+                            if let Scene::WmMenu(menu) = &mut w.state.borrow_mut().scene {
+                                menu.status = "스냅샷 저장 및 즉시 재시작 중...".into();
+                                menu.is_error = false;
+                                menu.busy = true;
+                            }
+                            w.invalidate();
+                        }
+                        let tx = tx.clone();
+                        let root = root.clone();
+                        let work_tx = work_tx.clone();
+                        let pending = pending.clone();
+                        let snap = shared_snapshot
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        std::thread::spawn(move || {
+                            let count = ipc::Client::write_snapshot(&root, &snap).unwrap_or(0);
+                            send(
+                                &tx,
+                                thread,
+                                Update::WmStatus(
+                                    format!("창 {count}개 스냅샷 저장됨 / 재시작 중..."),
+                                    false,
+                                ),
+                            );
+                            if let Err(e) = ipc::spawn_wm_restart(&root) {
+                                send(
+                                    &tx,
+                                    thread,
+                                    Update::WmStatus(format!("재시작 실패: {e}"), true),
+                                );
+                                return;
+                            }
+                            // Wait for the old GlazeWM to exit and the new one to start,
+                            // then restore workspaces directly if GlazeBar stayed resident.
+                            std::thread::sleep(Duration::from_millis(2600));
+                            let mut client = ipc::Client::new();
+                            match client.restore_snapshot_if_pending(&root) {
+                                Ok(moved) => {
+                                    send(
+                                        &tx,
+                                        thread,
+                                        Update::WmStatus(
+                                            format!("재시작 완료 (창 {moved}개 워크스페이스 복원)"),
+                                            false,
+                                        ),
+                                    );
+                                    request_refresh(&work_tx, &pending);
+                                }
+                                Err(e) => send(
+                                    &tx,
+                                    thread,
+                                    Update::WmStatus(format!("스냅샷 복원 실패: {e}"), true),
+                                ),
+                            }
+                        });
                     }
                     Action::Power => {
                         if let Some(bar) = bars.values().find(|b| b.window.hwnd as usize == hwnd) {

@@ -175,9 +175,10 @@ impl Plan {
             plan.applied.push("codex".into());
         }
         if wanted("vscode") {
-            let path = home.join("AppData/Roaming/Code/User/settings.json");
-            let updated = theme_settings::vscode_settings(&text(&path)?, &p)?;
-            plan.add(path, updated.into_bytes())?;
+            for path in vscode_paths(home) {
+                let updated = theme_settings::vscode_settings(&text(&path)?, &p)?;
+                plan.add(path, updated.into_bytes())?;
+            }
             plan.applied.push("vscode".into());
         }
         plan.add(plan.state.join("current-palette.json"),json(&serde_json::json!({"name":theme::NAME,"image":r.image,"mode":if r.mode.is_empty(){"normal"}else{&r.mode},"light":r.light,"palette":p}))?)?;
@@ -282,6 +283,17 @@ fn undo(c: &Change) -> Result<()> {
             Err(e) => Err(e.into()),
         }
     }
+}
+fn vscode_paths(home: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![home.join("AppData/Roaming/Code/User/settings.json")];
+    for app in ["Antigravity IDE", "Antigravity"] {
+        let user_dir = home.join("AppData/Roaming").join(app).join("User");
+        let path = user_dir.join("settings.json");
+        if path.is_file() || user_dir.is_dir() {
+            paths.push(path);
+        }
+    }
+    paths
 }
 fn terminal_paths(home: &Path) -> Vec<PathBuf> {
     let packages = home.join("AppData/Local/Packages");
@@ -524,5 +536,32 @@ mod tests {
         }
         assert!(state(temp.path()).join("last-backup.txt").exists());
         restore_with(temp.path(), |_| Ok(())).unwrap();
+    }
+    #[test]
+    fn vscode_target_syncs_installed_antigravity_ide_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let code = home.join("AppData/Roaming/Code/User/settings.json");
+        let agy_ide = home.join("AppData/Roaming/Antigravity IDE/User/settings.json");
+        let agy_legacy = home.join("AppData/Roaming/Antigravity/User/settings.json");
+        atomic_write(&code, b"{\"editor.fontSize\":14}").unwrap();
+        atomic_write(&agy_ide, b"{\"editor.wordWrap\":\"on\"}").unwrap();
+        let req = Request {
+            action: "apply".into(),
+            palette: vec!["#123456".into(); 16],
+            targets: vec!["vscode".into()],
+            ..Default::default()
+        };
+        let plan = Plan::build(home, &req).unwrap();
+        plan.apply_with(|_| Ok(())).unwrap();
+        let code_after = fs::read_to_string(&code).unwrap();
+        let agy_after = fs::read_to_string(&agy_ide).unwrap();
+        assert!(code_after.contains("workbench.colorCustomizations"));
+        assert!(agy_after.contains("workbench.colorCustomizations"));
+        assert!(agy_after.contains("editor.tokenColorCustomizations"));
+        assert!(agy_after.contains("\"editor.wordWrap\":\"on\""));
+        assert!(!agy_legacy.exists());
+        restore_with(home, |_| Ok(())).unwrap();
+        assert_eq!(fs::read(&agy_ide).unwrap(), b"{\"editor.wordWrap\":\"on\"}");
     }
 }

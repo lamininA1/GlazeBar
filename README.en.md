@@ -1,6 +1,6 @@
 # GlazeBar + GlazeWM
 
-> **Latest: 0.1.0-preview.8 · Windows 11 x64 / ARM64.** Fixes false Remote Desktop auto-pause triggers from WSL2/WSLg (`msrdc.exe`) and adds default `ignore` rules for Windows Task Manager (`Taskmgr`) and Hancom Office helper windows.
+> **Latest: 0.1.0-preview.9 · Windows 11 x64 / ARM64.** Adds Chrome tab double-click close, a built-in WM menu with tree/focus recovery (`wm-repair-tree`), Antigravity IDE support for VS Code theme sync, and stability fixes for GlazeWM IPC restart and tray icon initialization.
 
 [한국어](README.md) · [English](README.en.md)
 
@@ -23,8 +23,8 @@ The font is Pretendard, color extraction comes from Aether, and the UI is based 
 
 | Your PC | Bundled installer |
 | --- | --- |
-| Intel / AMD Windows | [x64 setup EXE](https://github.com/lamininA1/GlazeBar/releases/download/v0.1.0-preview.8/GlazeBar-GlazeWM-Setup-0.1.0-preview.8-x64.exe) |
-| Windows on ARM | [ARM64 setup EXE](https://github.com/lamininA1/GlazeBar/releases/download/v0.1.0-preview.8/GlazeBar-GlazeWM-Setup-0.1.0-preview.8-arm64.exe) |
+| Intel / AMD Windows | [x64 setup EXE](https://github.com/lamininA1/GlazeBar/releases/download/v0.1.0-preview.9/GlazeBar-GlazeWM-Setup-0.1.0-preview.9-x64.exe) |
+| Windows on ARM | [ARM64 setup EXE](https://github.com/lamininA1/GlazeBar/releases/download/v0.1.0-preview.9/GlazeBar-GlazeWM-Setup-0.1.0-preview.9-arm64.exe) |
 
 ## Install
 
@@ -34,7 +34,7 @@ The font is Pretendard, color extraction comes from Aether, and the UI is based 
 4. Open **GlazeBar + GlazeWM** from the Start menu.
 
 **No commands to type, and no separate GlazeWM download needed.** Your existing settings are backed up before installation.
-Both architectures run modified GlazeWM 3.10.1-glazebar.2 from your user profile. Official 3.10.1 stays installed for CLI compatibility and rollback.
+Both architectures run modified GlazeWM 3.10.1-glazebar.3 from your user profile. Official 3.10.1 stays installed for CLI compatibility and rollback.
 
 GlazeBar doesn't need .NET, Go, or WebView2 installed. If the Visual C++ runtime needed by GlazeWM is missing, the installer downloads Microsoft's setup program for you.
 Windows may ask for administrator approval while installing GlazeWM or the runtime.
@@ -89,7 +89,7 @@ Comment colors keep a muted hue that stays distinct from body text while meeting
 
 ## Modified GlazeWM
 
-The bundle includes a build of [upstream GlazeWM](https://github.com/glzr-io/glazewm) v3.10.1 (3.10.1-glazebar.2) with these changes:
+The bundle includes a build of [upstream GlazeWM](https://github.com/glzr-io/glazewm) v3.10.1 (3.10.1-glazebar.3) with these changes:
 
 - **Alt+M minimize and restore** — natively minimizes the windows of the current workspace and restores them with the split layout, proportions and focus order intact.
 - **Empty split cleanup** — removes empty split containers left behind after windows are closed or moved, and gives their space back.

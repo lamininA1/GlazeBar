@@ -18,6 +18,9 @@ pub enum Action {
     WifiScroll(i32),
     Brightness,
     Battery,
+    WmMenu,
+    WmRepair,
+    WmRestart,
     Close,
     Sheet,
     Wallpaper,
@@ -135,6 +138,7 @@ pub fn bar(
     let ui = c.ui;
     let h = c.height;
     let mut left = c.p(18.);
+    let logo_r = Rect::new(c.p(12.), c.p(6.), c.p(28.), h - c.p(12.));
     for x in 0..2 {
         for y in 0..2 {
             c.fill(
@@ -143,6 +147,7 @@ pub fn bar(
             )
         }
     }
+    hit(&mut hits, logo_r, Action::WmMenu);
     left += c.p(34.);
     for ws in &m.workspaces {
         let width = c.p(28.).max(c.measure(&ws.display, 12.5, true) + c.p(16.));
@@ -690,5 +695,70 @@ pub fn power(c: &mut Canvas, p: &crate::power::Profiles, hover: Option<(i32, i32
         );
     }
     c.frame(Rect::new(0, 0, c.width, c.height), c.ui.border);
+    hits
+}
+#[derive(Clone, Debug, Default)]
+pub struct WmMenuState {
+    pub status: String,
+    pub is_error: bool,
+    pub busy: bool,
+}
+pub fn wm_menu(c: &mut Canvas, state: &WmMenuState, hover: Option<(i32, i32)>) -> Vec<Hit> {
+    let mut hits = vec![];
+    let ui = c.ui;
+    c.text(
+        "GlazeWM 복구 / 관리",
+        Rect::new(c.p(14.), c.p(10.), c.width - c.p(28.), c.p(22.)),
+        ui.text,
+        13.,
+        true,
+        0,
+    );
+    let items: [(&str, Action, bool); 4] = [
+        ("트리 복구 (워크스페이스 유지)", Action::WmRepair, true),
+        ("WM 재시작 (워크스페이스 복원)", Action::WmRestart, false),
+        ("화면 다시 그리기", Action::Command("wm-redraw".into()), false),
+        ("설정 다시 불러오기", Action::Command("wm-reload-config".into()), false),
+    ];
+    for (i, (label, action, highlight)) in items.into_iter().enumerate() {
+        let r = Rect::new(
+            c.p(12.),
+            c.p(40. + i as f64 * 38.),
+            c.width - c.p(24.),
+            c.p(32.),
+        );
+        let hovered = hover.is_some_and(|(x, y)| r.contains(x, y));
+        button(
+            c,
+            &mut hits,
+            label,
+            r,
+            highlight,
+            hovered,
+            !state.busy,
+            action,
+        );
+    }
+    let status = if state.status.is_empty() {
+        "좌측 상단 아이콘에서 언제든 복구 가능"
+    } else {
+        state.status.as_str()
+    };
+    let status_color = if state.is_error {
+        ui.error
+    } else if state.status.is_empty() {
+        ui.muted
+    } else {
+        ui.success
+    };
+    c.text(
+        status,
+        Rect::new(c.p(14.), c.height - c.p(28.), c.width - c.p(28.), c.p(20.)),
+        status_color,
+        11.,
+        false,
+        0,
+    );
+    c.frame(Rect::new(0, 0, c.width, c.height), ui.border);
     hits
 }

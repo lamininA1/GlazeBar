@@ -1,13 +1,13 @@
-GlazeBar + GlazeWM community bundle 0.1.0-preview.8
+GlazeBar + GlazeWM community bundle 0.1.0-preview.9
 
 For Windows 11 x64 / ARM64. Choose the package matching your Windows architecture.
-Includes native Rust GlazeBar and modified GlazeWM 3.10.1-glazebar.2.
+Includes native Rust GlazeBar and modified GlazeWM 3.10.1-glazebar.3.
 This is an independent community bundle, not an official GlazeWM release.
 
 Current changes
-Fixes false Remote Desktop auto-pause triggers caused by WSL2/WSLg's internal
-msrdc.exe or hidden windows, and adds default ignore rules for Windows Task Manager
-and Hancom Office helper windows.
+Adds Chrome tab double-click close, a built-in WM menu with tree/focus recovery
+(wm-repair-tree), Antigravity IDE support for VS Code theme sync, and GlazeWM
+stability improvements (SO_REUSEADDR for IPC, graceful tray icon fallback).
 
 Install / update
 1. Extract the entire ZIP.

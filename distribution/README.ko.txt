@@ -1,13 +1,13 @@
-GlazeBar + GlazeWM 커뮤니티 번들 0.1.0-preview.8
+GlazeBar + GlazeWM 커뮤니티 번들 0.1.0-preview.9
 
 Windows 11 x64 / ARM64용입니다. PC 아키텍처에 맞는 패키지를 사용하세요.
-GlazeBar와 수정 GlazeWM 3.10.1-glazebar.2가 포함됩니다.
+GlazeBar와 수정 GlazeWM 3.10.1-glazebar.3이 포함됩니다.
 GlazeWM 공식 배포판이 아닌 독립적인 커뮤니티 번들입니다.
 
 최신 변경
-WSL2(WSLg) 실행 시 내부 msrdc.exe를 원격 데스크탑으로 오인해 GlazeWM이
-자동 일시중지되던 문제를 수정했습니다. 또한 Windows 작업 관리자(Taskmgr)와
-한글(Hwp) 보조창을 기본 ignore 규칙에 추가했습니다.
+Chrome 탭 더블클릭 닫기, GlazeBar 내 WM 메뉴 및 트리·포커스 복구(wm-repair-tree),
+VS Code 테마 동기화 시 Antigravity IDE 연동을 추가했습니다. 또한 GlazeWM IPC
+재시작 충돌 방지(SO_REUSEADDR) 및 트레이 아이콘 초기화 오류 처리를 개선했습니다.
 
 설치 및 업데이트
 1. ZIP 전체를 압축 해제합니다.

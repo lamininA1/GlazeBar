@@ -4,6 +4,7 @@
     unused_variables,
     dangling_pointers_from_temporaries
 )]
+mod chrome_tabs;
 mod go_sort;
 mod go_upper_table;
 mod graphics;

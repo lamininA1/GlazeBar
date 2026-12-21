@@ -1,8 +1,9 @@
-# Build and package preview.8
+# Build and package preview.9
 
-The current release is **0.1.0-preview.8**, for Windows 11 x64 and ARM64.
-It includes the Wallhaven browser and collections, readable comment colors and
-modified GlazeWM 3.10.1-glazebar.2. See
+The current release is **0.1.0-preview.9**, for Windows 11 x64 and ARM64.
+It includes the Wallhaven browser and collections, readable comment colors,
+Chrome tab double-click close, WM recovery menu and modified GlazeWM
+3.10.1-glazebar.3. See
 [comment colors](../docs/comment-colors.md) and
 [GlazeWM changes](../docs/glazewm-modifications.md).
 
@@ -34,7 +35,7 @@ each architecture in its own developer shell with Rust nightly
 (tested: `1.101.0-nightly`, 2026-10-18):
 
 ```powershell
-$env:VERSION_NUMBER = '3.10.1-glazebar.2'
+$env:VERSION_NUMBER = '3.10.1-glazebar.3'
 cargo +nightly test --offline --locked -p wm --bin glazewm
 cargo +nightly build --release --offline --locked --target x86_64-pc-windows-msvc -p wm --bin glazewm -p wm-watcher --bin glazewm-watcher
 # ARM64 developer environment:
@@ -53,11 +54,11 @@ Use the previous release's verified ZIP for each architecture as the base.
 
 ```powershell
 python distribution/Repackage-Bundle.py --base <previous-x64.zip> --bar native-rust/target/x86_64-pc-windows-msvc/release/glazebar-native.exe `
-  --wm-runtime <glazewm-x64-release-folder> --wm-source <glazewm-checkout> --wm-version 3.10.1-glazebar.2 `
-  --version 0.1.0-preview.7 --output distribution/output-preview7
+  --wm-runtime <glazewm-x64-release-folder> --wm-source <glazewm-checkout> --wm-version 3.10.1-glazebar.3 `
+  --version 0.1.0-preview.9 --output distribution/output-preview9
 python distribution/Repackage-Bundle.py --base <previous-arm64.zip> --bar native-rust/target/aarch64-pc-windows-msvc/release/glazebar-native.exe `
-  --wm-runtime <glazewm-arm64-release-folder> --wm-source <glazewm-checkout> --wm-version 3.10.1-glazebar.2 `
-  --version 0.1.0-preview.7 --output distribution/output-preview7
+  --wm-runtime <glazewm-arm64-release-folder> --wm-source <glazewm-checkout> --wm-version 3.10.1-glazebar.3 `
+  --version 0.1.0-preview.9 --output distribution/output-preview9
 ```
 
 The `--wm-*` options are optional. Without them the modified GlazeWM from the base

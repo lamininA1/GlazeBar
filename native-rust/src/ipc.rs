@@ -2,13 +2,23 @@ use crate::graphics::Rect;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{net::TcpStream, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::TcpStream,
+    os::windows::process::CommandExt,
+    path::Path,
+    process::Command,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tungstenite::{Message, WebSocket};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct Client {
     socket: Option<WebSocket<TcpStream>>,
     auto_signature: String,
     group_settle_until: Option<std::time::Instant>,
+    last_snapshot: WorkspaceSnapshot,
 }
 impl Client {
     pub fn new() -> Self {
@@ -16,6 +26,7 @@ impl Client {
             socket: None,
             auto_signature: String::new(),
             group_settle_until: None,
+            last_snapshot: WorkspaceSnapshot::default(),
         }
     }
     fn connect() -> Result<WebSocket<TcpStream>> {
@@ -52,6 +63,9 @@ impl Client {
     }
     pub fn model(&mut self) -> Result<Model> {
         let v = self.request("query monitors")?;
+        if let Some(snapshot) = snapshot_from_monitors(&v["monitors"]) {
+            self.last_snapshot = snapshot;
+        }
         let monitors = v["monitors"]
             .as_array()
             .context("missing monitors")?
@@ -97,6 +111,81 @@ impl Client {
             resize,
             vertical,
         })
+    }
+    pub fn snapshot(&self) -> WorkspaceSnapshot {
+        self.last_snapshot.clone()
+    }
+    pub fn write_snapshot(root: &Path, snapshot: &WorkspaceSnapshot) -> Result<usize> {
+        let mut snap = snapshot.clone();
+        snap.saved_at_unix = unix_now();
+        let count = snap.windows.len();
+        let path = root.join("wm-workspace-snapshot.json");
+        std::fs::write(path, serde_json::to_vec_pretty(&snap)?)?;
+        Ok(count)
+    }
+    pub fn save_snapshot(&mut self, root: &Path) -> Result<usize> {
+        if self.last_snapshot.windows.is_empty() {
+            if let Ok(v) = self.request("query monitors") {
+                if let Some(snapshot) = snapshot_from_monitors(&v["monitors"]) {
+                    self.last_snapshot = snapshot;
+                }
+            }
+        }
+        Self::write_snapshot(root, &self.last_snapshot)
+    }
+    pub fn restore_snapshot_if_pending(&mut self, root: &Path) -> Result<usize> {
+        let path = root.join("wm-workspace-snapshot.json");
+        if !path.exists() {
+            return Ok(0);
+        }
+        let applying = root.join("wm-workspace-snapshot.applying");
+        if std::fs::rename(&path, &applying).is_err() {
+            return Ok(0);
+        }
+        let bytes = std::fs::read(&applying);
+        let _ = std::fs::remove_file(&applying);
+        let saved: WorkspaceSnapshot = serde_json::from_slice(&bytes?)?;
+        if saved.windows.is_empty() || unix_now().saturating_sub(saved.saved_at_unix) > 90 {
+            return Ok(0);
+        }
+        let target_by_handle: HashMap<String, String> = saved
+            .windows
+            .into_iter()
+            .map(|w| (w.handle, w.workspace))
+            .collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let mut live_windows = Vec::new();
+        while std::time::Instant::now() < deadline {
+            if let Ok(v) = self.request("query monitors") {
+                let current = current_windows_with_workspace(&v["monitors"]);
+                if !current.is_empty() {
+                    live_windows = current;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let mut moved = 0usize;
+        for (id, handle, current_ws) in live_windows {
+            if let Some(target_ws) = target_by_handle.get(&handle) {
+                if !target_ws.is_empty() && target_ws != &current_ws {
+                    if self
+                        .request(&format!("command --id {id} move --workspace {target_ws}"))
+                        .is_ok()
+                    {
+                        moved += 1;
+                    }
+                }
+            }
+        }
+        if !saved.focused_workspace.is_empty() {
+            let _ = self.request(&format!(
+                "command focus --workspace {}",
+                saved.focused_workspace
+            ));
+        }
+        let _ = self.request("command wm-redraw");
+        Ok(moved)
     }
     pub fn auto_split(&mut self, disabled: bool) -> Result<()> {
         if disabled || self.request("query paused")? == true {
@@ -272,6 +361,101 @@ pub struct Model {
     pub resize: bool,
     pub vertical: bool,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotWindow {
+    pub handle: String,
+    pub workspace: String,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSnapshot {
+    pub saved_at_unix: u64,
+    pub focused_workspace: String,
+    pub windows: Vec<SnapshotWindow>,
+}
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+pub fn snapshot_from_monitors(monitors: &Value) -> Option<WorkspaceSnapshot> {
+    let rows = monitors.as_array()?;
+    let mut windows = Vec::new();
+    let mut seen = HashSet::new();
+    let mut focused_workspace = String::new();
+    for monitor in rows {
+        for ws in monitor["children"].as_array().into_iter().flatten() {
+            if ws["type"] != "workspace" {
+                continue;
+            }
+            let ws_name = string(ws, "name");
+            if ws["hasFocus"] == true && !ws_name.is_empty() {
+                focused_workspace = ws_name.clone();
+            }
+            let mut nodes = Vec::new();
+            window_nodes(ws, &mut nodes);
+            for w in nodes {
+                let handle = string(w, "handle");
+                if !handle.is_empty() && !ws_name.is_empty() && seen.insert(handle.clone()) {
+                    windows.push(SnapshotWindow {
+                        handle,
+                        workspace: ws_name.clone(),
+                    });
+                }
+            }
+        }
+    }
+    (!windows.is_empty()).then_some(WorkspaceSnapshot {
+        saved_at_unix: unix_now(),
+        focused_workspace,
+        windows,
+    })
+}
+fn current_windows_with_workspace(monitors: &Value) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for monitor in monitors.as_array().into_iter().flatten() {
+        for ws in monitor["children"].as_array().into_iter().flatten() {
+            if ws["type"] != "workspace" {
+                continue;
+            }
+            let ws_name = string(ws, "name");
+            let mut nodes = Vec::new();
+            window_nodes(ws, &mut nodes);
+            for w in nodes {
+                let id = string(w, "id");
+                let handle = string(w, "handle");
+                if !id.is_empty() && !handle.is_empty() {
+                    out.push((id, handle, ws_name.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+pub fn spawn_wm_restart(root: &Path) -> Result<()> {
+    let wm_exe = root.join("wm").join("glazewm.exe");
+    let escaped = wm_exe.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$exe = '{escaped}'; \
+         try {{ & $exe command wm-exit 2>$null }} catch {{}}; \
+         $deadline = (Get-Date).AddMilliseconds(1800); \
+         while ((Get-Date) -lt $deadline -and (Get-Process -Name glazewm -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 120 }}; \
+         Get-Process -Name glazewm -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; \
+         $wDeadline = (Get-Date).AddMilliseconds(1500); \
+         while ((Get-Date) -lt $wDeadline -and (Get-Process -Name glazewm-watcher -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 120 }}; \
+         Get-CimInstance Win32_Process -Filter \"Name='glazewm-watcher.exe'\" -ErrorAction SilentlyContinue | Invoke-CimMethod -MethodName Terminate | Out-Null; \
+         Start-Sleep -Milliseconds 250; \
+         Start-Process -FilePath $exe -ArgumentList 'start' -WindowStyle Hidden"
+    );
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .context("Failed to launch GlazeWM restart helper")?;
+    Ok(())
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedGroup {
@@ -352,5 +536,42 @@ mod tests {
         let restore = restorable(&plan, current.as_array().unwrap());
         assert_eq!(restore.len(), 1);
         assert_eq!(restore[0].id, "focus");
+    }
+    #[test]
+    fn snapshot_captures_handles_and_workspaces() {
+        let monitors = serde_json::json!([
+            {
+                "children": [
+                    {
+                        "type": "workspace",
+                        "name": "1",
+                        "hasFocus": false,
+                        "children": [
+                            {"type": "window", "id": "w1", "handle": 1001}
+                        ]
+                    },
+                    {
+                        "type": "workspace",
+                        "name": "3",
+                        "hasFocus": true,
+                        "children": [
+                            {
+                                "type": "split",
+                                "children": [
+                                    {"type": "window", "id": "w2", "handle": 2002}
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]);
+        let snap = snapshot_from_monitors(&monitors).unwrap();
+        assert_eq!(snap.focused_workspace, "3");
+        assert_eq!(snap.windows.len(), 2);
+        assert_eq!(snap.windows[0].handle, "1001");
+        assert_eq!(snap.windows[0].workspace, "1");
+        assert_eq!(snap.windows[1].handle, "2002");
+        assert_eq!(snap.windows[1].workspace, "3");
     }
 }

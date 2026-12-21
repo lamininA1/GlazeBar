@@ -1,6 +1,6 @@
 # GlazeBar + GlazeWM
 
-> **최신: 0.1.0-preview.8 · Windows 11 x64 / ARM64.** WSL2(WSLg) 사용 시 `msrdc.exe` 오탐으로 GlazeWM이 자동 일시중지되던 문제를 수정하고, Windows 작업 관리자(`Taskmgr`) 및 한글(`Hwp`) 보조창 기본 `ignore` 규칙을 추가했습니다.
+> **최신: 0.1.0-preview.9 · Windows 11 x64 / ARM64.** Chrome 탭 더블클릭 닫기, GlazeBar 내 WM 메뉴 및 트리·포커스 복구(`wm-repair-tree`), VS Code 테마 동기화 시 Antigravity IDE 연동을 추가하고 GlazeWM 재시작 시 포트 충돌 및 트레이 아이콘 오류 안정성을 개선했습니다.
 
 [한국어](README.md) · [English](README.en.md)
 
@@ -23,8 +23,8 @@ GlazeWM이 창과 작업공간을 관리하고, GlazeBar에서 시스템 상태�
 
 | 사용하는 PC | 통합 설치 프로그램 |
 | --- | --- |
-| Intel / AMD Windows | [x64 설치 EXE](https://github.com/lamininA1/GlazeBar/releases/download/v0.1.0-preview.8/GlazeBar-GlazeWM-Setup-0.1.0-preview.8-x64.exe) |
-| Windows on ARM | [ARM64 설치 EXE](https://github.com/lamininA1/GlazeBar/releases/download/v0.1.0-preview.8/GlazeBar-GlazeWM-Setup-0.1.0-preview.8-arm64.exe) |
+| Intel / AMD Windows | [x64 설치 EXE](https://github.com/lamininA1/GlazeBar/releases/download/v0.1.0-preview.9/GlazeBar-GlazeWM-Setup-0.1.0-preview.9-x64.exe) |
+| Windows on ARM | [ARM64 설치 EXE](https://github.com/lamininA1/GlazeBar/releases/download/v0.1.0-preview.9/GlazeBar-GlazeWM-Setup-0.1.0-preview.9-arm64.exe) |
 
 ## 설치
 
@@ -34,7 +34,7 @@ GlazeWM이 창과 작업공간을 관리하고, GlazeBar에서 시스템 상태�
 4. 시작 메뉴의 **GlazeBar + GlazeWM**을 실행합니다.
 
 **명령어 입력이나 별도의 GlazeWM 다운로드는 필요하지 않습니다.** 기존 설정은 설치 전에 백업합니다.
-x64와 ARM64 모두 사용자 폴더의 수정 GlazeWM 3.10.1-glazebar.2를 실행합니다. 공식 3.10.1은 CLI 호환성과 원복용으로 유지합니다.
+x64와 ARM64 모두 사용자 폴더의 수정 GlazeWM 3.10.1-glazebar.3을 실행합니다. 공식 3.10.1은 CLI 호환성과 원복용으로 유지합니다.
 
 GlazeBar에는 .NET·Go·WebView2 설치가 필요 없습니다. GlazeWM에 필요한 Visual C++ 런타임이 없는 경우에만 Microsoft 설치 프로그램을 내려받도록 안내합니다.
 GlazeWM 및 런타임 설치 중 Windows 관리자 권한 확인이 나타날 수 있습니다.
@@ -89,7 +89,7 @@ Windows 쪽은 바꾸고 싶은 항목만 따로 고를 수 있습니다. 작업
 
 ## 수정된 GlazeWM
 
-[원본 GlazeWM](https://github.com/glzr-io/glazewm) v3.10.1에 아래 변경을 더한 빌드(3.10.1-glazebar.2)를 포함합니다.
+[원본 GlazeWM](https://github.com/glzr-io/glazewm) v3.10.1에 아래 변경을 더한 빌드(3.10.1-glazebar.3)를 포함합니다.
 
 - **Alt+M 최소화·복원** — 현재 작업공간의 창을 실제로 최소화하고, 분할 구조·비율·포커스 순서를 그대로 복원합니다.
 - **빈 분할 정리** — 창을 닫거나 옮긴 뒤 남는 빈 분할 컨테이너를 정리해 공간을 되돌려 줍니다.

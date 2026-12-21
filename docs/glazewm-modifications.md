@@ -1,6 +1,6 @@
 # GlazeWM modifications
 
-This is a modified build of [glzr-io/glazewm](https://github.com/glzr-io/glazewm), based on v3.10.1 and built as `3.10.1-glazebar.2`. It is not an upstream release. GlazeWM keeps its upstream GPL-3.0 license; GlazeBar is a separate component.
+This is a modified build of [glzr-io/glazewm](https://github.com/glzr-io/glazewm), based on v3.10.1 and built as `3.10.1-glazebar.3`. It is not an upstream release. GlazeWM keeps its upstream GPL-3.0 license; GlazeBar is a separate component.
 
 The patch against the upstream v3.10.1 source is [glazewm-v3.10.1.patch](../glazewm-patches/glazewm-v3.10.1.patch). Every x64 and ARM64 bundle includes the matching modified source, the patch and these notes.
 
@@ -30,9 +30,16 @@ The full `move_container_within_tree` path needs a `WmState` and is not covered 
 
 One related limitation: the minimized-group snapshot is global rather than per workspace. Toggling from a different workspace restores the original workspace's layout and gives focus to it even if it isn't displayed.
 
+## preview.9 fixes (`3.10.1-glazebar.3`)
+
+- **`wm-repair-tree` command.** Adds `InvokeCommand::WmRepairTree` (`packages/wm/src/commands/general/repair_tree.rs`) and `ensure_valid_focus` so detached focus/containers can be recovered safely without restarting the window manager.
+- **`platform_sync` hardening.** Always clears `pending_sync` after each pass to prevent infinite error loops from a transient detached container, recovers valid focus via `ensure_valid_focus`, and skips detached windows without a workspace or monitor during redraw.
+- **IPC restart reliability.** Enables `SO_REUSEADDR` on the local IPC socket (`127.0.0.1`) so quick restarts do not fail to bind.
+- **Tray icon fallback.** Logs a warning and continues running instead of panicking if tray icon creation fails.
+
 ## Building
 
-Use Rust nightly (tested: `1.101.0-nightly`, `b6eeb93c9`, 2026-10-18), the MSVC tools and Windows SDK for the target architecture, and set `VERSION_NUMBER=3.10.1-glazebar.2`:
+Use Rust nightly (tested: `1.101.0-nightly`, `b6eeb93c9`, 2026-10-18), the MSVC tools and Windows SDK for the target architecture, and set `VERSION_NUMBER=3.10.1-glazebar.3`:
 
 ```
 cargo +nightly build --release --offline --locked -p wm --bin glazewm -p wm-watcher --bin glazewm-watcher

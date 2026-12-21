@@ -81,12 +81,14 @@ pub enum Event {
     Control(&'static str),
     Foreground,
     PointerDown(POINT),
+    LeftDoubleClick(POINT),
 }
 struct Context {
     tx: Sender<Event>,
     thread: u32,
     remote: Arc<AtomicBool>,
     keys: Keyboard,
+    clicks: crate::chrome_tabs::DoubleClickTracker,
     intercept: bool,
 }
 thread_local! { static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) }; }
@@ -157,12 +159,56 @@ unsafe extern "system" fn foreground(
     });
 }
 unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code >= 0 && matches!(wp as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) {
-        CONTEXT.with(|slot| {
-            if let Some(c) = slot.borrow().as_ref() {
-                c.emit(Event::PointerDown(unsafe { (*(lp as *const MSLLHOOKSTRUCT)).pt }));
-            }
-        });
+    if code >= 0 {
+        let msg = wp as u32;
+        if matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        ) {
+            let info = unsafe { *(lp as *const MSLLHOOKSTRUCT) };
+            let injected = (info.flags & LLMHF_INJECTED) != 0;
+            CONTEXT.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                let Some(c) = slot.as_mut() else {
+                    return;
+                };
+                if matches!(
+                    msg,
+                    WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+                ) {
+                    c.emit(Event::PointerDown(info.pt));
+                }
+                if injected || !c.intercept {
+                    return;
+                }
+                let pressed = |key| unsafe { GetAsyncKeyState(key) < 0 };
+                let modifiers = pressed(0x10)
+                    || pressed(0x11)
+                    || pressed(0x12)
+                    || pressed(0x5b)
+                    || pressed(0x5c);
+                let max_ms = unsafe { GetDoubleClickTime() };
+                let max_dx = unsafe { GetSystemMetrics(SM_CXDOUBLECLK) };
+                let max_dy = unsafe { GetSystemMetrics(SM_CYDOUBLECLK) };
+                match msg {
+                    WM_LBUTTONDOWN => {
+                        c.clicks
+                            .on_left_down(info.pt, info.time, max_ms, max_dx, max_dy, modifiers);
+                    }
+                    WM_LBUTTONUP => {
+                        if let Some(pt) = c.clicks.on_left_up(
+                            info.pt, info.time, max_ms, max_dx, max_dy, modifiers,
+                        ) {
+                            c.emit(Event::LeftDoubleClick(pt));
+                        }
+                    }
+                    WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+                        c.clicks.reset();
+                    }
+                    _ => {}
+                }
+            });
+        }
     }
     unsafe { CallNextHookEx(null_mut(), code, wp, lp) }
 }
@@ -220,6 +266,7 @@ impl Hooks {
                     thread: GetCurrentThreadId(),
                     remote,
                     keys: Keyboard::default(),
+                    clicks: crate::chrome_tabs::DoubleClickTracker::default(),
                     intercept,
                 })
             });

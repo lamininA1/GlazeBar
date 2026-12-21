@@ -11,13 +11,14 @@ index 63c13a6..38eced2 100644
  # Misc
  .DS_Store
 diff --git a/packages/wm-common/src/app_command.rs b/packages/wm-common/src/app_command.rs
-index fbbd7a2..9230563 100644
+index fbbd7a2..3592827 100644
 --- a/packages/wm-common/src/app_command.rs
 +++ b/packages/wm-common/src/app_command.rs
-@@ -258,6 +258,8 @@ pub enum InvokeCommand {
+@@ -258,6 +258,9 @@ pub enum InvokeCommand {
    },
    WmExit,
    WmRedraw,
++  WmRepairTree,
 +  WmToggleMinimizedGroup,
 +  WmRestoreMinimizedGroup,
    WmReloadConfig,
@@ -482,16 +483,18 @@ index 0000000..1dead85
 +  Ok(())
 +}
 diff --git a/packages/wm/src/commands/general/mod.rs b/packages/wm/src/commands/general/mod.rs
-index 30cf629..1475be0 100644
+index 30cf629..6a33e0e 100644
 --- a/packages/wm/src/commands/general/mod.rs
 +++ b/packages/wm/src/commands/general/mod.rs
-@@ -1,4 +1,5 @@
+@@ -1,15 +1,19 @@
  mod cycle_focus;
 +mod minimize_group;
  mod disable_binding_mode;
  mod enable_binding_mode;
  mod platform_sync;
-@@ -7,6 +8,7 @@ mod shell_exec;
+ mod reload_config;
++mod repair_tree;
+ mod shell_exec;
  mod toggle_pause;
  
  pub use cycle_focus::*;
@@ -499,16 +502,34 @@ index 30cf629..1475be0 100644
  pub use disable_binding_mode::*;
  pub use enable_binding_mode::*;
  pub use platform_sync::*;
+ pub use reload_config::*;
++pub use repair_tree::*;
+ pub use shell_exec::*;
+ pub use toggle_pause::*;
 diff --git a/packages/wm/src/commands/general/platform_sync.rs b/packages/wm/src/commands/general/platform_sync.rs
-index 6f4a9da..ab1ea20 100644
+index 6f4a9da..d90038b 100644
 --- a/packages/wm/src/commands/general/platform_sync.rs
 +++ b/packages/wm/src/commands/general/platform_sync.rs
-@@ -22,10 +22,20 @@ pub fn platform_sync(
+@@ -22,10 +22,31 @@ pub fn platform_sync(
    state: &mut WmState,
    config: &UserConfig,
  ) -> anyhow::Result<()> {
-+  state.group_restore_pending.retain(|_, started| started.elapsed() < std::time::Duration::from_secs(2));
+-  let focused_container =
+-    state.focused_container().context("No focused container.")?;
++  let result = platform_sync_inner(state, config);
++  // Always clear pending_sync so a transient detached container cannot
++  // trap subsequent syncs in an infinite error loop.
++  state.pending_sync.clear();
++  result
++}
 +
++fn platform_sync_inner(
++  state: &mut WmState,
++  config: &UserConfig,
++) -> anyhow::Result<()> {
++  state.group_restore_pending.retain(|_, started| started.elapsed() < std::time::Duration::from_secs(2));
+ 
+-  if state.pending_sync.needs_focus_update() {
 +  // Drop empty split containers left behind by earlier tree operations. This
 +  // runs here rather than in `detach_container`, since no caller is holding a
 +  // reference to a split that it is about to re-attach into.
@@ -516,16 +537,15 @@ index 6f4a9da..ab1ea20 100644
 +    super::prune_empty_splits(&state.root_container.clone().into());
 +  }
 +
-   let focused_container =
-     state.focused_container().context("No focused container.")?;
- 
--  if state.pending_sync.needs_focus_update() {
++  let focused_container = super::ensure_valid_focus(state)
++    .context("No focused container.")?;
++
 +  let restoring_group = !state.group_restore_pending.is_empty();
 +  if state.pending_sync.needs_focus_update() && !restoring_group {
      sync_focus(&focused_container, state)?;
    }
  
-@@ -35,6 +45,10 @@ pub fn platform_sync(
+@@ -35,6 +56,10 @@ pub fn platform_sync(
      redraw_containers(&focused_container, state, config)?;
    }
  
@@ -536,7 +556,16 @@ index 6f4a9da..ab1ea20 100644
    if state.pending_sync.needs_cursor_jump()
      && config.value.general.cursor_jump.enabled
    {
-@@ -103,6 +117,16 @@ fn sync_focus(
+@@ -73,8 +98,6 @@ pub fn platform_sync(
+     }
+   }
+ 
+-  state.pending_sync.clear();
+-
+   Ok(())
+ }
+ 
+@@ -103,6 +126,16 @@ fn sync_focus(
      tracing::warn!("Failed to set focus: {}", err);
    }
  
@@ -553,7 +582,32 @@ index 6f4a9da..ab1ea20 100644
    state.emit_event(WmEvent::FocusChanged {
      focused_container: focused_container.to_dto()?,
    });
-@@ -286,7 +310,8 @@ fn redraw_containers(
+@@ -210,10 +243,21 @@ fn redraw_containers(
+   for window in windows_to_update.iter().rev() {
+     let should_bring_to_front = windows_to_bring_to_front.contains(window);
+ 
+-    let workspace =
+-      window.workspace().context("Window has no workspace.")?;
++    let Some(workspace) = window.workspace() else {
++      tracing::warn!(
++        "Skipping detached window without workspace during redraw: {}",
++        window.id()
++      );
++      continue;
++    };
+ 
+-    let monitor = window.monitor().context("No monitor.")?;
++    let Some(monitor) = window.monitor() else {
++      tracing::warn!(
++        "Skipping detached window without monitor during redraw: {}",
++        window.id()
++      );
++      continue;
++    };
+     let hide_corner = monitors_by_hide_corner
+       .iter()
+       .find(|(m, _)| m.id() == monitor.id())
+@@ -286,7 +330,8 @@ fn redraw_containers(
      );
  
      if let Err(err) =
@@ -563,7 +617,7 @@ index 6f4a9da..ab1ea20 100644
      {
        tracing::warn!("Failed to set window position: {}", err);
      }
-@@ -342,6 +367,7 @@ fn reposition_window(
+@@ -342,6 +387,7 @@ fn reposition_window(
    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
    z_order: &WindowZOrder,
    is_visible: bool,
@@ -571,7 +625,7 @@ index 6f4a9da..ab1ea20 100644
    config: &UserConfig,
  ) -> anyhow::Result<()> {
    let rect = window
-@@ -415,10 +441,15 @@ fn reposition_window(
+@@ -415,10 +461,15 @@ fn reposition_window(
          }
        };
  
@@ -589,7 +643,7 @@ index 6f4a9da..ab1ea20 100644
        }
  
        let mut swp_flags = SWP_NOACTIVATE
-@@ -443,8 +474,9 @@ fn reposition_window(
+@@ -443,8 +494,9 @@ fn reposition_window(
            window.native().set_window_pos(z_order, &rect, swp_flags)?;
          }
          _ => {
@@ -600,6 +654,174 @@ index 6f4a9da..ab1ea20 100644
            window.native().set_window_pos(z_order, &rect, swp_flags)?;
  
            // When there's a mismatch between the DPI of the monitor and the
+diff --git a/packages/wm/src/commands/general/repair_tree.rs b/packages/wm/src/commands/general/repair_tree.rs
+new file mode 100644
+index 0000000..1d8639d
+--- /dev/null
++++ b/packages/wm/src/commands/general/repair_tree.rs
+@@ -0,0 +1,162 @@
++use crate::{
++  commands::container::set_focused_descendant,
++  models::Container,
++  traits::CommonGetters,
++  user_config::UserConfig,
++  wm_state::WmState,
++};
++
++/// Ensures `state.focused_container()` is attached to a live workspace and monitor.
++/// Returns the valid focused container if one exists or could be recovered.
++pub fn ensure_valid_focus(state: &mut WmState) -> Option<Container> {
++  if let Some(focused) = state.focused_container() {
++    if focused.workspace().is_some() && focused.monitor().is_some() {
++      return Some(focused);
++    }
++    tracing::warn!(
++      "Focused container {} is detached from workspace/monitor; recovering focus.",
++      focused.id()
++    );
++  }
++
++  let recovered = state
++    .dispatcher
++    .focused_window()
++    .ok()
++    .and_then(|native| state.window_from_native(&native))
++    .filter(|w| w.workspace().is_some() && w.monitor().is_some())
++    .map(Into::into)
++    .or_else(|| {
++      state.workspaces().into_iter().find_map(|ws| {
++        if !ws.is_displayed() {
++          return None;
++        }
++        let found = ws
++          .descendant_focus_order()
++          .find(|c| c.workspace().is_some() && c.monitor().is_some());
++        found.or_else(|| Some(ws.into()))
++      })
++    })
++    .or_else(|| state.workspaces().into_iter().next().map(Into::into));
++
++  if let Some(target) = &recovered {
++    set_focused_descendant(target, None);
++    state.is_focus_synced = false;
++  }
++
++  recovered
++}
++
++fn normalize_tree(container: &Container) {
++  super::normalize_children(container);
++  for child in container.children() {
++    if child.is_split() || child.is_workspace() || child.is_monitor() {
++      normalize_tree(&child);
++    }
++  }
++}
++
++/// Repairs corrupted tree references and poisoned `pending_sync` state in-place
++/// without destroying any workspace assignments.
++pub fn repair_tree(
++  state: &mut WmState,
++  _config: &UserConfig,
++) -> anyhow::Result<()> {
++  tracing::info!("Running in-place tree repair (wm-repair-tree).");
++
++  // Drop any poisoned/detached containers queued in pending_sync.
++  state.pending_sync.clear();
++
++  let root: Container = state.root_container.clone().into();
++  let pruned = super::prune_empty_splits(&root);
++  if pruned > 0 {
++    tracing::info!("Pruned {pruned} empty split container(s) during repair.");
++  }
++  normalize_tree(&root);
++
++  if let Some(prev) = &state.prev_effects_window {
++    if prev.workspace().is_none() || prev.monitor().is_none() {
++      state.prev_effects_window = None;
++    }
++  }
++
++  ensure_valid_focus(state);
++
++  state
++    .pending_sync
++    .queue_container_to_redraw(state.root_container.clone())
++    .queue_focus_change()
++    .queue_all_effects_update();
++
++  for workspace in state.workspaces() {
++    state.pending_sync.queue_workspace_to_reorder(workspace);
++  }
++
++  Ok(())
++}
++
++#[cfg(all(test, target_os = "windows"))]
++mod tests {
++  use super::*;
++  use crate::models::{NativeWindowProperties, SplitContainer, TilingWindow};
++  use crate::traits::TilingSizeGetters;
++  use wm_common::{GapsConfig, TilingDirection};
++  use wm_platform::{NativeWindow, NativeWindowWindowsExt, Rect, RectDelta};
++
++  fn split() -> Container {
++    SplitContainer::new(TilingDirection::Horizontal, GapsConfig::default())
++      .into()
++  }
++
++  fn window() -> Container {
++    let rect = Rect::from_ltrb(0, 0, 800, 600);
++    TilingWindow::new(
++      None,
++      NativeWindow::from_handle(0),
++      NativeWindowProperties {
++        title: String::new(),
++        class_name: String::new(),
++        process_name: String::new(),
++        frame: rect.clone(),
++        is_minimized: false,
++        is_maximized: false,
++        is_resizable: true,
++        shadow_borders: RectDelta::zero(),
++      },
++      None,
++      RectDelta::zero(),
++      rect,
++      false,
++      GapsConfig::default(),
++      Vec::new(),
++      None,
++    )
++    .into()
++  }
++
++  fn attach(parent: &Container, child: Container) {
++    *child.borrow_parent_mut() = Some(parent.clone());
++    parent.borrow_child_focus_order_mut().push_back(child.id());
++    parent.borrow_children_mut().push_back(child);
++  }
++
++  #[test]
++  fn normalize_tree_rebalances_nested_splits() {
++    let root = split();
++    let branch = split();
++    let a = window();
++    let b = window();
++    attach(&root, branch.clone());
++    attach(&branch, a.clone());
++    attach(&branch, b.clone());
++    a.as_tiling_container().unwrap().set_tiling_size(0.2);
++    b.as_tiling_container().unwrap().set_tiling_size(0.2);
++
++    normalize_tree(&root);
++
++    let sa = a.as_tiling_container().unwrap().tiling_size();
++    let sb = b.as_tiling_container().unwrap().tiling_size();
++    assert!((sa - 0.5).abs() < 0.001);
++    assert!((sb - 0.5).abs() < 0.001);
++  }
++}
 diff --git a/packages/wm/src/events/handle_window_minimize_ended.rs b/packages/wm/src/events/handle_window_minimize_ended.rs
 index 3315f75..982d246 100644
 --- a/packages/wm/src/events/handle_window_minimize_ended.rs
@@ -658,11 +880,91 @@ index 412d425..e0080e0 100644
      assert!(is_in_corner(&frame_in_left_corner, &monitor));
    }
  
+diff --git a/packages/wm/src/ipc_server.rs b/packages/wm/src/ipc_server.rs
+index 189fd3f..3dc0e6d 100644
+--- a/packages/wm/src/ipc_server.rs
++++ b/packages/wm/src/ipc_server.rs
+@@ -4,7 +4,7 @@ use anyhow::{bail, Context};
+ use clap::Parser;
+ use futures_util::{SinkExt, StreamExt};
+ use tokio::{
+-  net::{TcpListener, TcpStream},
++  net::{TcpSocket, TcpStream},
+   sync::{broadcast, mpsc},
+   task,
+ };
+@@ -45,7 +45,11 @@ impl IpcServer {
+     let (unsubscribe_tx, _unsubscribe_rx) = broadcast::channel(16);
+ 
+     let server_addr = format!("127.0.0.1:{DEFAULT_IPC_PORT}");
+-    let server = TcpListener::bind(server_addr.clone()).await?;
++    let addr: SocketAddr = server_addr.parse()?;
++    let socket = TcpSocket::new_v4()?;
++    socket.set_reuseaddr(true)?;
++    socket.bind(addr)?;
++    let server = socket.listen(1024)?;
+     info!("IPC server started on: '{}'.", server_addr);
+ 
+     let task = task::spawn(async move {
+diff --git a/packages/wm/src/sys_tray.rs b/packages/wm/src/sys_tray.rs
+index cacd27c..fa5a7c4 100644
+--- a/packages/wm/src/sys_tray.rs
++++ b/packages/wm/src/sys_tray.rs
+@@ -61,7 +61,7 @@ pub struct SystemTray {
+   pub config_reload_rx: mpsc::UnboundedReceiver<()>,
+   pub exit_rx: mpsc::UnboundedReceiver<()>,
+   _icon_thread: Option<std::thread::JoinHandle<()>>,
+-  _tray_icon: ThreadBound<TrayIcon>,
++  _tray_icon: Option<ThreadBound<TrayIcon>>,
+ }
+ 
+ impl SystemTray {
+@@ -93,12 +93,16 @@ impl SystemTray {
+     ));
+ 
+     let tray_icon = dispatcher.dispatch_sync(|| {
+-      let tray_icon = Self::create_tray_icon(
++      match Self::create_tray_icon(
+         *animations_enabled.lock().unwrap(),
+         *run_on_startup_enabled.lock().unwrap(),
+-      )
+-      .unwrap();
+-      ThreadBound::new(tray_icon, dispatcher.clone())
++      ) {
++        Ok(tray_icon) => Some(ThreadBound::new(tray_icon, dispatcher.clone())),
++        Err(err) => {
++          tracing::warn!("Failed to create tray icon; continuing without tray: {err}");
++          None
++        }
++      }
+     })?;
+ 
+     // Spawn thread to handle tray menu events.
 diff --git a/packages/wm/src/wm.rs b/packages/wm/src/wm.rs
-index 7e58d8d..68e7dc7 100644
+index 7e58d8d..4f4893c 100644
 --- a/packages/wm/src/wm.rs
 +++ b/packages/wm/src/wm.rs
-@@ -765,6 +765,7 @@ impl WindowManager {
+@@ -163,9 +163,16 @@ impl WindowManager {
+       Some(id) => state.container_by_id(id).with_context(|| {
+         format!("No container found with the given ID '{id}'.")
+       })?,
+-      None => state
+-        .focused_container()
+-        .context("No subject container for command.")?,
++      None => match state.focused_container() {
++        Some(container) => container,
++        None if commands
++          .iter()
++          .any(|c| matches!(c, InvokeCommand::WmRepairTree)) =>
++        {
++          state.root_container.clone().into()
++        }
++        None => anyhow::bail!("No subject container for command."),
++      },
+     };
+ 
+     let new_subject_container_id = WindowManager::run_commands(
+@@ -765,13 +772,19 @@ impl WindowManager {
        }
        InvokeCommand::WmExit => state.emit_exit(),
        InvokeCommand::WmRedraw => {
@@ -670,16 +972,19 @@ index 7e58d8d..68e7dc7 100644
          state
            .pending_sync
            .queue_container_to_redraw(state.root_container.clone());
-@@ -772,6 +773,8 @@ impl WindowManager {
+ 
          Ok(())
        }
++      InvokeCommand::WmRepairTree => {
++        crate::commands::general::repair_tree(state, config)
++      }
        InvokeCommand::WmReloadConfig => reload_config(state, config),
 +      InvokeCommand::WmToggleMinimizedGroup => crate::commands::general::toggle_minimized_group(state, config),
 +      InvokeCommand::WmRestoreMinimizedGroup => crate::commands::general::restore_minimized_group(state, config),
        InvokeCommand::WmTogglePause => {
          toggle_pause(state);
          Ok(())
-@@ -785,6 +788,9 @@ impl WindowManager {
+@@ -785,6 +798,9 @@ impl WindowManager {
      config: &mut UserConfig,
      ipc_server: &mut IpcServer,
    ) {
